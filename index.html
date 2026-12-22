@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gecko Galleria</title>
+<style>
+  body{margin:0;overflow:hidden;background:#bfe3f5;font:16px system-ui,sans-serif}
+  #panel{position:fixed;top:12px;left:12px;background:#fff;color:#123;padding:12px 16px;border-radius:12px;max-width:280px}
+  #panel b{font-size:20px}
+</style>
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="panel"><b>Gecko Galleria</b>
+  <p>Pick a movie first (optional), then tap <i>Enter VR</i>.</p>
+  <input type="file" id="file" accept="video/*" multiple>
+  <p>In VR: slap a surface and push to move. Right stick turns.</p>
+</div>
+<video id="video" playsinline loop></video>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+const V = (x=0,y=0,z=0) => new THREE.Vector3(x,y,z);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+addEventListener('resize', () => { camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xbfe3f5);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x667788, 2.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1); sun.position.set(5,10,3); scene.add(sun);
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, .03, 300);
+camera.position.y = 1.6;
+const rig = new THREE.Group(); rig.add(camera); scene.add(rig);
+
+// ---------- saving ----------
+const save = { coins:100, own:{}, wear:{} };
+try { Object.assign(save, JSON.parse(localStorage.getItem('gecko') || '{}')); } catch {}
+const persist = () => { try { localStorage.setItem('gecko', JSON.stringify(save)); } catch {} };
+
+// ---------- building blocks ----------
+const solids = [], buttons = [], coins = [];
+const mat = c => new THREE.MeshLambertMaterial({color:c});
+const cube = new THREE.BoxGeometry(1,1,1), ball = new THREE.SphereGeometry(.5,16,12), cyl = new THREE.CylinderGeometry(.5,.5,1,20);
+function shape(geo, pos, size, color, parent=scene) {
+  const m = new THREE.Mesh(geo, mat(color));
+  m.position.set(...pos); m.scale.set(...size); parent.add(m); return m;
+}
+function box(pos, size, color, parent=scene) {
+  const m = shape(cube, pos, size, color, parent);
+  m.updateWorldMatrix(true, false);
+  solids.push(new THREE.Box3().setFromObject(m));
+  return m;
+}
+// Text on a flat panel. It faces +Z unless yaw says otherwise.
+function sign(text, pos, height, color='#111', parent=scene) {
+  const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 256;
+  const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(height*4*2, height*2),
+    new THREE.MeshBasicMaterial({map:tex, transparent:true}));
+  m.position.set(...pos); parent.add(m);
+  let last;
+  m.set = t => {
+    if (t === last) return; last = t;
+    const g = canvas.getContext('2d'); g.clearRect(0,0,1024,256);
+    g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const lines = t.split('\n'); let px = 120; g.font = `bold ${px}px sans-serif`;
+    const widest = Math.max(...lines.map(l => g.measureText(l).width));
+    px = Math.min(px, px*1000/(widest||1), 230/lines.length);
+    g.font = `bold ${px}px sans-serif`;
+    lines.forEach((l,i) => g.fillText(l, 512, 128 + (i-(lines.length-1)/2)*px*1.05));
+    tex.needsUpdate = true;
+  };
+  m.set(text); return m;
+}
+function button(text, pos, color, parent, action) {
+  const b = box(pos, [1.1,.45,.3], color, parent);
+  buttons.push({box:solids.at(-1), action, down:false, next:0});
+  sign(text, [pos[0], pos[1], pos[2]+.16], .13, '#fff', parent);
+  return b;
+}
+
+// ---------- the mall (you start at z=0 and walk toward -z) ----------
+const wall = 0xede0c8, tile = 0x8c99a8;
+box([0,-.5,-50], [80,1,130], tile);
+box([-35,7,-50], [1,14,130], wall); box([35,7,-50], [1,14,130], wall);
+box([0,7,15], [70,14,1], wall); box([0,7,-115], [70,14,1], wall);
+for (const s of [-1,1]) {
+  box([s*32,7,-30], [5,.4,80], tile);
+  for (let z=4; z<=64; z+=12) { box([s*12,3.5,-z], [.9,7,.9], 0xf29a59); }
+}
+box([0,.3,-28], [6,.6,6], wall);
+shape(cyl, [0,.63,-28], [5.4,.1,5.4], 0x40a6f2);
+box([0,2,-28], [.8,4,.8], wall);
+sign('GECKO GALLERIA', [0,6,-14], 1.2, '#1a7340');
+sign('Slap the floor and push back to move!\nMovie theater straight ahead', [0,2.6,-8], .5);
+
+// A store's local +Z faces the walkway.
+function storefront(name, x, z, hue) {
+  const s = new THREE.Group(); s.position.set(x,0,z); s.rotation.y = x<0 ? Math.PI/2 : -Math.PI/2; scene.add(s); s.updateMatrixWorld();
+  const paint = new THREE.Color().setHSL(hue,.55,.7).getHex();
+  box([0,3,-5], [14,6,.4], paint, s);
+  box([-7,3,0], [.4,6,10], paint, s); box([7,3,0], [.4,6,10], paint, s);
+  box([0,6.2,0], [14.4,.4,10.4], paint, s);
+  sign(name, [0,5.2,5.3], .6, '#111', s);
+  return s;
+}
+
+const items = [
+  ['cap','Berry Cap','hat',50,0xe63359], ['tophat','Tall Hat','hat',150,0x241b30], ['crown','Gold Crown','hat',400,0xffcc1a],
+  ['pink','Pink Hands','hands',60,0xff73bf], ['blue','Ocean Hands','hands',60,0x2680ff], ['lava','Lava Hands','hands',200,0xff590d],
+  ['leaf','Leaf Tail','tail',80,0x40b333], ['sky','Sky Tail','tail',120,0x73ccff], ['star','Star Tail','tail',300,0xb366ff],
+].map(([id,name,slot,price,color]) => ({id,name,slot,price,color}));
+const SKIN = 0x59cc73, labels = {};
+
+// gecko hands
+const hands = [0,1].map(i => {
+  const g = new THREE.Group(), skin = mat(SKIN);
+  const add = (p,s) => { const m = shape(ball, p, s, SKIN, g); m.material = skin; };
+  add([0,0,0], [.11,.06,.13]);
+  for (const k of [-1,0,1]) add([k*.045, 0, -.085+Math.abs(k)*.02], [.038,.038,.038]);
+  g.position.set(i?.3:-.3, 1.1, -.4); scene.add(g);
+  const grip = renderer.xr.getControllerGrip(i); rig.add(grip);
+  return {visual:g, skin, grip, stuck:false, anchor:V(), normal:V(), target:V()};
+});
+
+let mannequin, worn, notice;
+function shop(name, slot, x, z, hue) {
+  const s = storefront(name, x, z, hue);
+  items.filter(i => i.slot===slot).forEach((it,n) => {
+    const px = (n-1)*2.4;
+    box([px,.4,-2.5], [1.2,.8,1], 0xffffff, s);
+    shape(ball, [px,1.2,-2.5], [.45,.45,.45], it.color, s);
+    labels[it.id] = sign('', [px,1.9,-2.4], .28, '#111', s);
+    button('BUY / WEAR', [px,1,-1.7], 0x26663f, s, () => choose(it));
+  });
+  if (slot==='hat') {
+    mannequin = new THREE.Group(); mannequin.position.set(5,0,0); s.add(mannequin);
+    shape(cyl, [0,.8,0], [.65,1.3,.55], SKIN, mannequin);
+    shape(ball, [0,1.65,0], [.65,.5,.55], SKIN, mannequin);
+    for (const e of [-1,1]) shape(ball, [e*.2,1.82,.2], [.18,.18,.18], 0x111111, mannequin);
+    sign('YOUR LOOK', [0,2.8,0], .18, '#111', mannequin);
+    notice = sign('', [0,3.4,-2.4], .3, '#111', s);
+  }
+}
+shop('HAT HUT','hat',-24,-16,.02); shop('GLOVE GARAGE','hands',24,-16,.6); shop('TAIL TAILOR','tail',-24,-40,.33);
+storefront('SNACK SHACK',24,-40,.1); storefront('ARCADE',-24,-64,.78); storefront('PLANT PALACE',24,-64,.45);
+
+function choose(it) {
+  if (!save.own[it.id]) {
+    if (save.coins < it.price) return notice.set('Collect more coins!');
+    save.coins -= it.price; save.own[it.id] = true; save.wear[it.slot] = it.id;
+  } else save.wear[it.slot] = save.wear[it.slot]===it.id ? '' : it.id;
+  persist(); refresh(); notice.set(it.name + ' updated!');
+}
+const equipped = slot => items.find(i => i.slot===slot && save.wear[slot]===i.id);
+function refresh() {
+  for (const i of items) labels[i.id].set(i.name + '\n' + (save.wear[i.slot]===i.id ? 'WEARING' : save.own[i.id] ? 'OWNED' : i.price+' coins'));
+  for (const h of hands) h.skin.color.set(equipped('hands')?.color ?? SKIN);
+  if (worn) mannequin.remove(worn);
+  worn = new THREE.Group(); mannequin.add(worn);
+  const hat = equipped('hat'), tail = equipped('tail');
+  if (hat?.id==='crown') for (let k=0;k<8;k++) shape(cube, [Math.cos(k*Math.PI/4)*.2, 2, Math.sin(k*Math.PI/4)*.2], [.09,.22,.09], hat.color, worn);
+  else if (hat) {
+    const t = hat.id==='tophat' ? .5 : .16;
+    shape(cyl, [0,1.9+t/2,0], [.38,t,.38], hat.color, worn);
+    shape(cyl, [0,1.9,.08], [.55,.04,.55], hat.color, worn);
+  }
+  if (tail) for (let k=0;k<7;k++) { const r = .3-k*.033; shape(ball, [.3+k*.13, .5+k*k*.018, -.2], [r,r,r], tail.color, worn); }
+}
+refresh();
+
+// ---------- movie theater ----------
+const dark = 0x241430, red = 0x8c121f;
+box([-15,6,-74], [20,12,.6], dark); box([15,6,-74], [20,12,.6], dark); box([0,9,-74], [10,6,.6], dark);
+box([-25,6,-94], [.6,12,40], dark); box([25,6,-94], [.6,12,40], dark); box([0,12.2,-94], [50.6,.4,40.6], dark);
+shape(cube, [0,.02,-94], [49,.03,39], red);
+sign('MEGA MOVIES', [0,9,-73.6], 1.2, '#ffe11a');
+for (let row=0;row<5;row++) for (let x=-5;x<=5;x++) if (x) {
+  box([x*2,.35,-(84+row*4)], [1.4,.5,1], red);
+  box([x*2,.9,-(83.5+row*4)-1], [1.4,1.1,.2], red);
+}
+const video = document.getElementById('video');
+const screenMat = new THREE.MeshBasicMaterial({color:0x000000});
+const screen = new THREE.Mesh(new THREE.PlaneGeometry(16,9), screenMat);
+screen.position.set(0,6,-112); scene.add(screen);
+const vtex = new THREE.VideoTexture(video); vtex.colorSpace = THREE.SRGBColorSpace;
+const title = sign('No movie picked.\nChoose one before entering VR.', [0,11.2,-111.8], .6, '#fff');
+let movies = [], current = 0;
+function load(i) {
+  if (!movies.length) return;
+  current = i % movies.length;
+  video.src = movies[current].url; title.set(movies[current].name);
+  screenMat.map = vtex; screenMat.color.set(0xffffff); screenMat.needsUpdate = true;
+}
+document.getElementById('file').onchange = e => {
+  movies = [...e.target.files].map(f => ({name:f.name, url:URL.createObjectURL(f)}));
+  load(0);
+};
+video.onerror = () => title.set("Can't play that file. Try an .mp4");
+box([0,.5,-80], [3,1,.6], dark);
+button('PLAY / PAUSE', [-.65,1.25,-79.8], red, scene, () => video.paused ? video.play().catch(()=>{}) : video.pause());
+button('NEXT', [.65,1.25,-79.8], red, scene, () => { load(current+1); video.play().catch(()=>{}); });
+
+for (let z=6; z<=66; z+=6) {
+  const c = shape(cyl, [Math.sin(z*.4)*8, 1, -z], [.4,.06,.4], 0xffd11a);
+  c.rotation.x = Math.PI/2; c.back = 0; coins.push(c);
+}
+const wallet = sign('', [0,-.22,-.7], .035, '#7a5200', camera);
+
+// ---------- movement ----------
+const R = .085, velocity = V();
+// Push a sphere out of every solid. Returns the surface normal if it touched one.
+function pushOut(p) {
+  let normal = null;
+  for (const b of solids) {
+    if (b.distanceToPoint(p) >= R) continue;
+    const c = b.clampPoint(p, V()), n = p.clone().sub(c);
+    if (n.lengthSq() < 1e-8) { // centre is inside: leave by the nearest face
+      let best = Infinity;
+      for (const a of ['x','y','z']) for (const [edge,dir] of [[b.min[a],-1],[b.max[a],1]]) {
+        const d = Math.abs(p[a]-edge);
+        if (d < best) { best = d; n.set(0,0,0); n[a] = dir; c.copy(p); c[a] = edge; }
+      }
+    }
+    n.normalize(); p.copy(c).addScaledVector(n, R); normal = n;
+  }
+  return normal;
+}
+// Move the body one axis at a time so it can't pass through anything.
+function moveBody(delta) {
+  const hit = {x:false,y:false,z:false};
+  const head = camera.position.clone().applyQuaternion(rig.quaternion);
+  const steps = Math.max(1, Math.ceil(delta.length()/.15));
+  for (let s=0;s<steps;s++) for (const a of ['y','x','z']) {
+    const d = delta[a]/steps; if (!d || hit[a]) continue;
+    rig.position[a] += d;
+    const p = rig.position, x = p.x+head.x, z = p.z+head.z;
+    const me = new THREE.Box3(V(x-.2, p.y, z-.2), V(x+.2, p.y+1.5, z+.2));
+    for (const b of solids) {
+      if (me.max.x<=b.min.x || me.min.x>=b.max.x || me.max.y<=b.min.y || me.min.y>=b.max.y || me.max.z<=b.min.z || me.min.z>=b.max.z) continue;
+      rig.position[a] += d>0 ? b.min[a]-me.max[a] : b.max[a]-me.min[a];
+      hit[a] = true; break;
+    }
+  }
+  return hit;
+}
+function move(dt) {
+  rig.updateMatrixWorld(true);
+  const wasStuck = hands.some(h => h.stuck);
+  const push = V(); let n = 0;
+  for (const h of hands) {
+    if (!h.stuck) continue;
+    const off = h.target.clone().sub(h.anchor);
+    if (off.dot(h.normal) > .02 || off.length() > .7) { h.stuck = false; continue; }
+    push.sub(off); n++;
+  }
+  const before = rig.position.clone();
+  if (n) {
+    moveBody(push.divideScalar(n));
+    velocity.lerp(rig.position.clone().sub(before).divideScalar(dt), .35);
+  } else {
+    if (wasStuck) velocity.multiplyScalar(1.15).clampLength(0,8);
+    velocity.y -= 9.81*dt;
+    const hit = moveBody(velocity.clone().multiplyScalar(dt));
+    if (hit.y && velocity.y<0) velocity.set(0,0,0);
+    for (const a of ['x','y','z']) if (hit[a]) velocity[a] = 0;
+  }
+  const shift = rig.position.clone().sub(before);
+  for (const h of hands) {
+    h.target.add(shift);
+    if (h.stuck) { h.visual.position.copy(h.anchor); continue; }
+    const from = h.visual.position, path = h.target.clone().sub(from), len = path.length();
+    const steps = len < 1 ? Math.max(1, Math.ceil(len/.05)) : 1;
+    const p = len < 1 ? from.clone() : h.target.clone(), step = len < 1 ? path.divideScalar(steps) : V();
+    for (let s=0;s<steps;s++) {
+      p.add(step);
+      const normal = pushOut(p);
+      if (normal) { h.stuck = true; h.normal.copy(normal); h.anchor.copy(p); break; }
+    }
+    h.visual.position.copy(p);
+  }
+}
+
+// ---------- loop ----------
+function interact(now) {
+  for (const b of buttons) {
+    const touching = hands.some(h => b.box.distanceToPoint(h.visual.position) < .12);
+    if (touching && !b.down && now > b.next) { b.next = now+.8; b.action(); }
+    b.down = touching;
+  }
+  const head = camera.getWorldPosition(V());
+  for (const c of coins) {
+    c.rotation.z = now*2; c.visible = now >= c.back;
+    if (!c.visible) continue;
+    if ([head, ...hands.map(h=>h.visual.position)].some(p => Math.hypot(p.x-c.position.x, p.z-c.position.z) < .6 && Math.abs(p.y-c.position.y) < 1.8)) {
+      save.coins += 10; c.back = now+30; persist();
+    }
+  }
+  wallet.set(save.coins + ' coins');
+}
+function turn(angle) { // rotate around your head, not the middle of the play space
+  const before = camera.getWorldPosition(V());
+  rig.rotateY(angle); rig.updateMatrixWorld(true);
+  const after = camera.getWorldPosition(V());
+  rig.position.x += before.x-after.x; rig.position.z += before.z-after.z;
+  for (const h of hands) h.stuck = false;
+}
+const keys = {}; let turned = false, last = 0;
+addEventListener('keydown', e => { keys[e.code] = true; }); addEventListener('keyup', e => { keys[e.code] = false; });
+renderer.setAnimationLoop(ms => {
+  const now = ms/1000, dt = Math.min(now-last, 1/30) || 1/72; last = now;
+  if (renderer.xr.isPresenting) {
+    rig.updateMatrixWorld(true);
+    for (const h of hands) { h.grip.getWorldPosition(h.target); h.grip.getWorldQuaternion(h.visual.quaternion); }
+    let stick = 0;
+    for (const src of renderer.xr.getSession().inputSources)
+      if (src.handedness==='right' && src.gamepad) stick = src.gamepad.axes[2] || 0;
+    if (Math.abs(stick) > .7 && !turned) { turn(-Math.sign(stick)*Math.PI/6); turned = true; }
+    if (Math.abs(stick) < .3) turned = false;
+    move(dt);
+  } else { // flat preview: WASD and arrow keys
+    camera.rotation.y += ((keys.ArrowLeft?1:0)-(keys.ArrowRight?1:0))*2*dt;
+    const m = V((keys.KeyD?1:0)-(keys.KeyA?1:0), 0, (keys.KeyS?1:0)-(keys.KeyW?1:0)).applyQuaternion(camera.quaternion).multiplyScalar(6*dt);
+    m.y = -5*dt; moveBody(m);
+  }
+  interact(now);
+  renderer.render(scene, camera);
+});
+window.game = {rig, camera, hands, move, interact, save, scene, renderer};
+</script>
+</body>
+</html>
